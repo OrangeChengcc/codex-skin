@@ -234,10 +234,10 @@ body.native .shell { padding-top: 46px; }
 .stage:not(.has-video) .stage-play, .stage.disabled .stage-play { display: none; }
 
 .controls {
-  display: flex;
+  display: grid;
+  grid-template-columns: minmax(170px, auto) minmax(180px, 1fr) minmax(180px, 1fr);
   align-items: flex-end;
-  justify-content: space-between;
-  gap: 34px;
+  gap: 18px 34px;
   margin-top: 16px;
   padding: 17px 20px;
   border-radius: 16px;
@@ -288,7 +288,7 @@ body.native .shell { padding-top: 46px; }
   box-shadow: 0 4px 14px rgba(120, 170, 255, 0.24);
 }
 
-.opacity { flex: 0 1 320px; }
+.opacity { min-width: 0; }
 
 input[type="range"] {
   width: 100%;
@@ -487,6 +487,5 @@ footer {
   .shell { padding: 20px 18px 24px; }
   .stage { height: 220px; }
   .stage-info h2 { font-size: 21px; }
-  .controls { flex-direction: column; align-items: stretch; }
-  .opacity { flex-basis: auto; }
+  .controls { grid-template-columns: 1fr; }
 }

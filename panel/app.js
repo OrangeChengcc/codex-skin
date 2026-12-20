@@ -10,6 +10,7 @@ const ui = {
   data: null,
   busyTheme: null,
   alphaTimer: null,
+  brightnessTimer: null,
   toastTimer: null,
   cardVideos: new Map(),
   gridSignature: null,
@@ -152,6 +153,10 @@ function renderControls() {
     $("alpha").value = String(Math.round((active?.panelAlpha ?? 0.3) * 100));
   }
   $("alphaValue").textContent = `${$("alpha").value}%`;
+  if (document.activeElement !== $("bgBrightness")) {
+    $("bgBrightness").value = String(Math.round((active?.bgBrightness ?? 1) * 100));
+  }
+  $("bgBrightnessValue").textContent = `${$("bgBrightness").value}%`;
   const enabled = Boolean(ui.data?.enabled);
   const restore = $("restoreBtn");
   restore.textContent = enabled ? "移除皮肤" : "启用皮肤";
@@ -205,6 +210,15 @@ async function applyAlpha(value) {
   }
 }
 
+async function applyBrightness(value) {
+  try {
+    const data = await api("/api/apply", { bgBrightness: value });
+    render(data);
+  } catch (error) {
+    showToast(error.message, true);
+  }
+}
+
 function bind() {
   $("motionSegmented").addEventListener("click", (event) => {
     const button = event.target.closest("button[data-motion]");
@@ -214,6 +228,11 @@ function bind() {
     $("alphaValue").textContent = `${event.target.value}%`;
     clearTimeout(ui.alphaTimer);
     ui.alphaTimer = setTimeout(() => applyAlpha(Number(event.target.value) / 100), 260);
+  });
+  $("bgBrightness").addEventListener("input", (event) => {
+    $("bgBrightnessValue").textContent = `${event.target.value}%`;
+    clearTimeout(ui.brightnessTimer);
+    ui.brightnessTimer = setTimeout(() => applyBrightness(Number(event.target.value) / 100), 260);
   });
   $("restoreBtn").addEventListener("click", async () => {
     try {

@@ -11,6 +11,7 @@ const HERE = path.dirname(fileURLToPath(import.meta.url));
 const DEFAULT_PORT = 9341;
 const DEFAULT_CONTROL_PORT = 9342;
 const DEFAULT_PANEL_ALPHA = 0.3;
+const DEFAULT_BG_BRIGHTNESS = 1;
 const DEFAULT_IDLE_PAUSE_MS = 30000;
 const CONFIG_FILE = path.join(HERE, "config.json");
 const BG_ID = "codex-starry-bg";
@@ -49,6 +50,7 @@ Options:
   --control-port <n>     Local control panel port (default ${DEFAULT_CONTROL_PORT})
   --no-control           Do not start the control panel server
   --panel-alpha <0-1>    Panel opacity, 0 disables overrides (default ${DEFAULT_PANEL_ALPHA})
+  --bg-brightness <0-1>  Background wallpaper brightness, 1 = original (default ${DEFAULT_BG_BRIGHTNESS})
   --motion <mode>        auto | off | video (default auto)
   --video <path>         Override the theme's motion loop file
   --idle-pause <ms>      Pause video after losing focus for this long (default ${DEFAULT_IDLE_PAUSE_MS})
@@ -67,6 +69,7 @@ function parseArgs(argv) {
     control: true,
     themeDir: path.join(HERE, "themes", "minecraft"),
     panelAlpha: DEFAULT_PANEL_ALPHA,
+    bgBrightness: DEFAULT_BG_BRIGHTNESS,
     shot: null,
     motion: "auto",
     videoPath: null,
@@ -91,6 +94,7 @@ function parseArgs(argv) {
     else if (arg === "--no-control") options.control = false;
     else if (arg === "--theme") options.themeDir = path.resolve(value());
     else if (arg === "--panel-alpha") options.panelAlpha = Number(value());
+    else if (arg === "--bg-brightness") options.bgBrightness = Number(value());
     else if (arg === "--motion") options.motion = value();
     else if (arg === "--video") options.videoPath = path.resolve(value());
     else if (arg === "--idle-pause") options.idlePauseMs = Number(value());
@@ -113,6 +117,9 @@ function parseArgs(argv) {
   }
   if (!Number.isFinite(options.panelAlpha) || options.panelAlpha < 0 || options.panelAlpha > 1) {
     throw new Error("--panel-alpha must be a number between 0 and 1");
+  }
+  if (!Number.isFinite(options.bgBrightness) || options.bgBrightness < 0 || options.bgBrightness > 1) {
+    throw new Error("--bg-brightness must be a number between 0 and 1");
   }
   if (!["auto", "off", "video", "none"].includes(options.motion)) {
     throw new Error("--motion must be auto, off, video, or none");
@@ -213,7 +220,7 @@ async function loadSelectors() {
   return raw;
 }
 
-function buildCss(selectors, panelAlpha) {
+function buildCss(selectors, panelAlpha, bgBrightness) {
   const join = (key) => {
     const list = selectors[key];
     if (!Array.isArray(list) || list.length === 0) {
@@ -231,6 +238,15 @@ function buildCss(selectors, panelAlpha) {
   const rules = ["html { background-color: transparent !important; }"];
   rules.push(`${join("backdrop")} {
   background-color: transparent !important;
+  background-image: none !important;
+}`);
+  rules.push(`[data-app-shell-fade] {
+  background-image: none !important;
+}`);
+  rules.push(`.thread-scroll-container > [class*="footer-"],
+.thread-scroll-container > [class*="footer-"]::before,
+.thread-scroll-container > [class*="footer-"]::after {
+  background: transparent !important;
   background-image: none !important;
 }`);
   if (panelAlpha > 0 && panelAlpha < 1) {
@@ -295,6 +311,13 @@ function buildCss(selectors, panelAlpha) {
   object-fit: cover;
   opacity: 0;
   transition: opacity 600ms linear;
+  pointer-events: none;
+}`);
+  const dim = Math.max(0, Math.min(1, 1 - (Number.isFinite(bgBrightness) ? bgBrightness : 1)));
+  rules.push(`#codex-starry-bg .starry-dim {
+  position: absolute;
+  inset: 0;
+  background: rgba(0, 0, 0, ${dim});
   pointer-events: none;
 }`);
   return rules.join("\n");
@@ -565,6 +588,12 @@ function buildRuntime({ css, nodeCss, selectors, panelAlpha, motion, videoUrl, p
           video.remove();
         }
       }
+      let dimLayer = node.querySelector(".starry-dim");
+      if (!dimLayer) {
+        dimLayer = document.createElement("div");
+        dimLayer.className = "starry-dim";
+      }
+      if (node.lastElementChild !== dimLayer) node.appendChild(dimLayer);
       posterNode = poster;
       videoNode = node.querySelector("video.starry-video");
       applyPanels();
@@ -767,6 +796,7 @@ class CdpSession {
       const timer = setTimeout(() => {
         this.pending.delete(id);
         reject(new Error(`CDP command timed out: ${method}`));
+        this.close();
       }, timeoutMs);
       this.pending.set(id, { resolve, reject, timer });
       try {
@@ -1137,9 +1167,9 @@ function buildRestoreExpression() {
     })()`;
 }
 
-async function buildPayload({ themeDir, motion, panelAlpha, idlePauseMs, videoPath = null }, selectors) {
+async function buildPayload({ themeDir, motion, panelAlpha, bgBrightness, idlePauseMs, videoPath = null }, selectors) {
   const theme = await loadTheme(themeDir);
-  const css = buildCss(selectors, panelAlpha);
+  const css = buildCss(selectors, panelAlpha, bgBrightness);
   const nodeCss = buildNodeCss();
   let videoUrl = null;
   let video = null;
@@ -1195,6 +1225,7 @@ async function runWatch(options, initialPayload, selectors) {
     theme: path.basename(options.themeDir),
     motion: options.motion,
     panelAlpha: options.panelAlpha,
+    bgBrightness: options.bgBrightness,
   };
   let control = null;
 
@@ -1204,6 +1235,7 @@ async function runWatch(options, initialPayload, selectors) {
     active: selection,
     title: currentPayload.theme.project?.title ?? selection.theme,
     video: Boolean(currentPayload.videoUrl),
+    projectDir: HERE,
     cdpPort: options.port,
     controlPort: control?.port ?? options.controlPort,
   });
@@ -1219,29 +1251,39 @@ async function runWatch(options, initialPayload, selectors) {
       let panelAlpha = next.panelAlpha ?? selection.panelAlpha;
       if (!Number.isFinite(panelAlpha)) panelAlpha = selection.panelAlpha;
       panelAlpha = Math.min(0.95, Math.max(0.05, Number(panelAlpha)));
+      let bgBrightness = next.bgBrightness ?? selection.bgBrightness;
+      if (!Number.isFinite(bgBrightness)) bgBrightness = selection.bgBrightness;
+      bgBrightness = Math.min(1, Math.max(0.2, Number(bgBrightness)));
       const themeDir = path.join(HERE, "themes", themeId);
       const payload = await buildPayload({
         themeDir,
         motion,
         panelAlpha,
+        bgBrightness,
         idlePauseMs: options.idlePauseMs,
       }, selectors);
-      selection = { theme: themeId, motion, panelAlpha };
+      selection = { theme: themeId, motion, panelAlpha, bgBrightness };
       currentPayload = payload;
       enabled = true;
       await saveConfig(selection);
       if (activeSession && !activeSession.closed) {
-        if (scriptId) {
-          await activeSession.send("Page.removeScriptToEvaluateOnNewDocument", { identifier: scriptId })
-            .catch(() => {});
+        try {
+          await activeSession.send("Runtime.evaluate", { expression: "1", returnByValue: true }, 1500);
+          if (scriptId) {
+            await activeSession.send("Page.removeScriptToEvaluateOnNewDocument", { identifier: scriptId }, 4000)
+              .catch(() => {});
+          }
+          await activeSession.evaluate(currentPayload.runtime);
+          const registered = await activeSession.send("Page.addScriptToEvaluateOnNewDocument", {
+            source: currentPayload.runtime,
+          });
+          scriptId = registered?.identifier ?? null;
+        } catch (error) {
+          log(`apply deferred to reconnect: ${error.message}`);
+          activeSession?.close();
         }
-        await activeSession.evaluate(currentPayload.runtime);
-        const registered = await activeSession.send("Page.addScriptToEvaluateOnNewDocument", {
-          source: currentPayload.runtime,
-        });
-        scriptId = registered?.identifier ?? null;
       }
-      log(`theme applied: ${themeId} (${motion}, panel ${Math.round(panelAlpha * 100)}%)`);
+      log(`theme applied: ${themeId} (${motion}, panel ${Math.round(panelAlpha * 100)}%, bg ${Math.round(bgBrightness * 100)}%)`);
       return selection;
     });
     return queue;
@@ -1251,12 +1293,18 @@ async function runWatch(options, initialPayload, selectors) {
     queue = queue.catch(() => {}).then(async () => {
       enabled = false;
       if (activeSession && !activeSession.closed) {
-        if (scriptId) {
-          await activeSession.send("Page.removeScriptToEvaluateOnNewDocument", { identifier: scriptId })
-            .catch(() => {});
-          scriptId = null;
+        try {
+          await activeSession.send("Runtime.evaluate", { expression: "1", returnByValue: true }, 1500);
+          if (scriptId) {
+            await activeSession.send("Page.removeScriptToEvaluateOnNewDocument", { identifier: scriptId }, 4000)
+              .catch(() => {});
+            scriptId = null;
+          }
+          await activeSession.evaluate(buildRestoreExpression());
+        } catch (error) {
+          log(`restore deferred to reconnect: ${error.message}`);
+          activeSession?.close();
         }
-        await activeSession.evaluate(buildRestoreExpression());
       }
       log("skin disabled from control panel");
     });
@@ -1297,6 +1345,7 @@ async function runWatch(options, initialPayload, selectors) {
       continue;
     }
     let session = null;
+    let heartbeat = null;
     try {
       session = await connectToTarget(target);
       activeSession = session;
@@ -1305,6 +1354,13 @@ async function runWatch(options, initialPayload, selectors) {
         scriptId = await installPayload(session, currentPayload.runtime);
       }
       log(`injected into ${target.id}`);
+      heartbeat = setInterval(() => {
+        if (session.closed) return;
+        session.send("Runtime.evaluate", { expression: "1", returnByValue: true }, 5000).catch((error) => {
+          log(`CDP heartbeat failed: ${error.message}`);
+          session.close();
+        });
+      }, 20000);
       session.on("Page.loadEventFired", () => {
         if (!enabled || session.closed) return;
         session.evaluate(currentPayload.runtime).catch((error) => {
@@ -1316,6 +1372,7 @@ async function runWatch(options, initialPayload, selectors) {
     } catch (error) {
       log(`session error: ${error.message}`);
     } finally {
+      if (heartbeat) clearInterval(heartbeat);
       session?.close();
       activeSession = null;
       scriptId = null;
@@ -1358,6 +1415,7 @@ async function main() {
     themeDir: options.themeDir,
     motion: options.motion,
     panelAlpha: options.panelAlpha,
+    bgBrightness: options.bgBrightness,
     idlePauseMs: options.mode === "bench" ? 3600000 : options.idlePauseMs,
     videoPath: options.videoPath,
   }, selectors);

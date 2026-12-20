@@ -1,9 +1,10 @@
 #!/bin/zsh
 set -euo pipefail
 
-DIR="$(cd "$(dirname "$0")" && pwd)"
+DIR="$(cd "$(dirname "$0")" && pwd -P)"
 APP="/Applications/ChatGPT.app"
 PORT="${CODEX_STARRY_PORT:-9341}"
+CONTROL_PORT=9342
 PID_FILE="$DIR/.injector.pid"
 LOG_FILE="$DIR/logs/injector.log"
 
@@ -34,6 +35,7 @@ CONFIG="$DIR/config.json"
 CFG_THEME=""
 CFG_MOTION=""
 CFG_ALPHA=""
+CFG_BRIGHTNESS=""
 if [[ -f "$CONFIG" ]]; then
   eval "$("$NODE" -e '
 const fs = require("node:fs");
@@ -43,6 +45,7 @@ try {
   console.log(`CFG_THEME=${q(c.theme)}`);
   console.log(`CFG_MOTION=${q(c.motion)}`);
   console.log(`CFG_ALPHA=${q(c.panelAlpha)}`);
+  console.log(`CFG_BRIGHTNESS=${q(c.bgBrightness)}`);
 } catch {}
 ' "$CONFIG")"
 fi
@@ -61,6 +64,7 @@ resolve_theme() {
 THEME="$(resolve_theme "${CODEX_STARRY_THEME:-${CFG_THEME:-minecraft}}")"
 MOTION="${CODEX_STARRY_MOTION:-${CFG_MOTION:-auto}}"
 ALPHA="${CODEX_STARRY_PANEL_ALPHA:-${CFG_ALPHA:-0.3}}"
+BRIGHTNESS="${CODEX_STARRY_BG_BRIGHTNESS:-${CFG_BRIGHTNESS:-1}}"
 
 port_ready() {
   curl -fsS --max-time 1 "http://127.0.0.1:$PORT/json/version" >/dev/null 2>&1
@@ -84,16 +88,83 @@ wait_for_codex_page() {
   return 1
 }
 
+process_command() {
+  ps -ww -p "$1" -o command= 2>/dev/null || true
+}
+
+is_project_injector() {
+  local pid="$1"
+  [[ -n "$pid" ]] || return 1
+  local command
+  command="$(process_command "$pid")"
+  [[ "$command" == *"$DIR/injector.mjs"* ]]
+}
+
+is_any_injector() {
+  local pid="$1"
+  [[ -n "$pid" ]] || return 1
+  local command
+  command="$(process_command "$pid")"
+  [[ "$command" == *"/injector.mjs"* ]]
+}
+
+stop_injector_process() {
+  local pid="$1"
+  kill "$pid" 2>/dev/null || true
+  local i
+  for ((i = 0; i < 40; i++)); do
+    kill -0 "$pid" 2>/dev/null || return 0
+    sleep 0.1
+  done
+  kill -9 "$pid" 2>/dev/null || true
+  for ((i = 0; i < 20; i++)); do
+    kill -0 "$pid" 2>/dev/null || return 0
+    sleep 0.1
+  done
+  echo "无法停止旧目录的注入器 (PID $pid)。" >&2
+  return 1
+}
+
+control_port_pid() {
+  local lsof_cmd="/usr/sbin/lsof"
+  if [[ ! -x "$lsof_cmd" ]]; then
+    lsof_cmd="$(command -v lsof 2>/dev/null || true)"
+  fi
+  [[ -n "$lsof_cmd" ]] || return 0
+  "$lsof_cmd" -nP -tiTCP:"$CONTROL_PORT" -sTCP:LISTEN 2>/dev/null | head -n 1 || true
+}
+
 start_injector() {
   if [[ -f "$PID_FILE" ]]; then
     local old_pid
     old_pid="$(cat "$PID_FILE" 2>/dev/null || true)"
     if [[ -n "$old_pid" ]] && kill -0 "$old_pid" 2>/dev/null; then
-      echo "注入器已在运行 (PID $old_pid)。"
-      return 0
+      if is_project_injector "$old_pid"; then
+        echo "注入器已在运行 (PID $old_pid)。"
+        return 0
+      fi
+      if is_any_injector "$old_pid"; then
+        echo "检测到旧目录的注入器 (PID $old_pid)，正在停止并重启..."
+        stop_injector_process "$old_pid" || exit 1
+      fi
     fi
     rm -f "$PID_FILE"
   fi
+
+  local existing_pid
+  existing_pid="$(control_port_pid || true)"
+  if [[ -n "$existing_pid" ]] && kill -0 "$existing_pid" 2>/dev/null; then
+    if is_project_injector "$existing_pid"; then
+      echo "$existing_pid" >"$PID_FILE"
+      echo "注入器已在运行 (PID $existing_pid)。"
+      return 0
+    fi
+    if is_any_injector "$existing_pid"; then
+      echo "检测到旧目录的注入器 (PID $existing_pid)，正在停止并重启..."
+      stop_injector_process "$existing_pid" || exit 1
+    fi
+  fi
+
   local new_pid
   new_pid="$("$NODE" -e '
 const { spawn } = require("node:child_process");
@@ -106,7 +177,7 @@ const child = spawn(node, [script, ...args], {
 });
 child.unref();
 process.stdout.write(String(child.pid));
-' "$NODE" "$DIR/injector.mjs" "$LOG_FILE" --watch --port "$PORT" --theme "$THEME" --motion "$MOTION" --panel-alpha "$ALPHA")"
+' "$NODE" "$DIR/injector.mjs" "$LOG_FILE" --watch --port "$PORT" --theme "$THEME" --motion "$MOTION" --panel-alpha "$ALPHA" --bg-brightness "$BRIGHTNESS")"
   if [[ -z "$new_pid" ]]; then
     echo "注入器启动失败，查看 $LOG_FILE" >&2
     exit 1

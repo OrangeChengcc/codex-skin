@@ -27,6 +27,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
     private var healthTimer: Timer?
     private var statusItem: NSStatusItem!
     private var statusMenu: NSMenu!
+    private enum ServiceCheck {
+        case current
+        case unavailable
+        case stale
+    }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.accessory)
@@ -62,7 +67,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         window.backgroundColor = NSColor(calibratedRed: 0.02, green: 0.027, blue: 0.047, alpha: 1)
         window.minSize = NSSize(width: 820, height: 620)
         window.isReleasedWhenClosed = false
-        window.collectionBehavior = [.canJoinAllSpaces]
+        window.collectionBehavior = [.managed, .moveToActiveSpace]
         window.delegate = self
 
         let contentFrame = window.contentRect(forFrameRect: window.frame)
@@ -270,7 +275,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
     private func loadPanel() {
         showingOffline = false
         cancelScheduledRetry()
-        webView.load(URLRequest(url: panelURL))
+        checkServiceProject { [weak self] result in
+            guard let self else { return }
+            switch result {
+            case .current:
+                self.webView.load(URLRequest(url: panelURL))
+            case .unavailable, .stale:
+                self.startInjector()
+            }
+        }
     }
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
@@ -381,6 +394,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
                     alert.informativeText = "请查看 logs/injector.log，或手动重启 Codex 后重试。"
                     alert.alertStyle = .warning
                     alert.runModal()
+                } else {
+                    self.window.orderOut(nil)
                 }
             }
         }
@@ -424,10 +439,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
     }
 
     private func serviceIsReady(_ completion: @escaping (Bool) -> Void) {
+        checkServiceProject { result in
+            completion(result == .current)
+        }
+    }
+
+    private func checkServiceProject(_ completion: @escaping (ServiceCheck) -> Void) {
         guard let url = URL(string: "http://127.0.0.1:9342/api/state") else {
-            completion(false)
+            completion(.unavailable)
             return
         }
+        let expectedProject = canonicalPath(projectDirectory())
         let configuration = URLSessionConfiguration.ephemeral
         configuration.timeoutIntervalForRequest = 0.8
         configuration.timeoutIntervalForResource = 0.8
@@ -436,10 +458,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         var request = URLRequest(url: url)
         request.timeoutInterval = 0.8
         request.cachePolicy = .reloadIgnoringLocalCacheData
-        session.dataTask(with: request) { _, response, error in
-            let ready = error == nil && (response as? HTTPURLResponse)?.statusCode == 200
-            session.finishTasksAndInvalidate()
-            DispatchQueue.main.async { completion(ready) }
+        session.dataTask(with: request) { data, response, error in
+            defer {
+                session.finishTasksAndInvalidate()
+            }
+            guard error == nil, (response as? HTTPURLResponse)?.statusCode == 200,
+                  let data,
+                  let json = try? JSONSerialization.jsonObject(with: data),
+                  let object = json as? [String: Any] else {
+                DispatchQueue.main.async { completion(.unavailable) }
+                return
+            }
+            guard let projectDir = object["projectDir"] as? String else {
+                DispatchQueue.main.async { completion(.stale) }
+                return
+            }
+            let servedProject = URL(fileURLWithPath: projectDir)
+            let result: ServiceCheck = self.canonicalPath(servedProject) == expectedProject ? .current : .stale
+            DispatchQueue.main.async { completion(result) }
         }.resume()
     }
 
@@ -472,14 +508,31 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
     }
 
     private func projectDirectory() -> URL {
+        let bundleParent = Bundle.main.bundleURL.deletingLastPathComponent()
+        if looksLikeProject(bundleParent) {
+            return bundleParent
+        }
         if let resource = Bundle.main.resourceURL?.appendingPathComponent("project-path.txt"),
            let text = try? String(contentsOf: resource, encoding: .utf8) {
             let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
             if !trimmed.isEmpty {
-                return URL(fileURLWithPath: trimmed)
+                let configured = URL(fileURLWithPath: trimmed)
+                if looksLikeProject(configured) {
+                    return configured
+                }
             }
         }
-        return Bundle.main.bundleURL.deletingLastPathComponent()
+        return bundleParent
+    }
+
+    private func canonicalPath(_ directory: URL) -> String {
+        directory.standardizedFileURL.resolvingSymlinksInPath().path
+    }
+
+    private func looksLikeProject(_ directory: URL) -> Bool {
+        let fileManager = FileManager.default
+        return fileManager.fileExists(atPath: directory.appendingPathComponent("injector.mjs").path)
+            && fileManager.fileExists(atPath: directory.appendingPathComponent("launch.command").path)
     }
 
     private func showOffline(_ message: String, waiting: Bool = false) {

@@ -180,6 +180,7 @@ export async function startControlServer({ port, themesDir, getState, apply, res
           theme: body.theme,
           motion: body.motion,
           panelAlpha: body.panelAlpha,
+          bgBrightness: body.bgBrightness,
         };
         await apply(next);
         json(response, 200, { ...(await getState()), themes: await scanThemes(themesDir) });
