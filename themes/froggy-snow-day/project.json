@@ -1,0 +1,11 @@
+{
+  "title": "Froggy Snow Day",
+  "type": "video",
+  "file": "video.mp4",
+  "preview": "preview.webp",
+  "originalType": "video",
+  "resolution": "1920x1080",
+  "source": "https://www.wallpaperengine.space/wallpaper/froggy-snow-day",
+  "workshop": "3408160555",
+  "note": "原作是 4K 视频壁纸；官网 fallback 实时捕获为 1920x1080 60fps、10.45 秒，转 30fps 并首尾 0.8 秒交叉淡化做成无缝循环，9.65 秒"
+}
