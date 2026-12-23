@@ -1,0 +1,15 @@
+{
+  "schema": "codex-starry-semantics/1",
+  "main": [
+    "main",
+    "[role=\"main\"]"
+  ],
+  "sidebar": [
+    "aside",
+    "[role=\"complementary\"]"
+  ],
+  "settingsHints": [
+    "[data-settings-nav-scroll-container]",
+    "[data-settings-page]"
+  ]
+}

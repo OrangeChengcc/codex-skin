@@ -211,87 +211,76 @@ async function resolveVideoPath(themeDir, explicit, project) {
   return null;
 }
 
-async function loadSelectors() {
-  const file = path.join(HERE, "selectors.json");
+async function loadSemantics() {
+  const file = path.join(HERE, "semantics.json");
   const raw = JSON.parse(await fs.readFile(file, "utf8"));
-  if (raw.schema !== "codex-starry-selectors/1") {
+  if (raw.schema !== "codex-starry-semantics/1") {
     throw new Error(`${file} has an unsupported schema`);
+  }
+  for (const key of ["main", "sidebar"]) {
+    if (!Array.isArray(raw[key]) || raw[key].length === 0) {
+      throw new Error(`${file} is missing "${key}"`);
+    }
   }
   return raw;
 }
 
-function buildCss(selectors, panelAlpha, bgBrightness) {
-  const join = (key) => {
-    const list = selectors[key];
-    if (!Array.isArray(list) || list.length === 0) {
-      throw new Error(`selectors.json is missing "${key}"`);
-    }
-    return list.join(", ");
-  };
-  const scopedJoin = (key, scope) => {
-    const list = selectors[key];
-    if (!Array.isArray(list) || list.length === 0) {
-      throw new Error(`selectors.json is missing "${key}"`);
-    }
-    return list.map((selector) => `${scope} ${selector}`).join(", ");
-  };
-  const rules = ["html { background-color: transparent !important; }"];
-  rules.push(`${join("backdrop")} {
+function buildCss(panelAlpha, bgBrightness) {
+  const rules = [`html,
+body {
   background-color: transparent !important;
   background-image: none !important;
-}`);
-  rules.push(`[data-app-shell-fade] {
+}`];
+  rules.push(`[data-codex-starry-surface],
+[data-codex-starry-surface]::before,
+[data-codex-starry-surface]::after {
+  background-color: transparent !important;
   background-image: none !important;
-}`);
-  rules.push(`.thread-scroll-container > [class*="footer-"],
-.thread-scroll-container > [class*="footer-"]::before,
-.thread-scroll-container > [class*="footer-"]::after {
-  background: transparent !important;
-  background-image: none !important;
+  box-shadow: none !important;
 }`);
   if (panelAlpha > 0 && panelAlpha < 1) {
-    const settingsMarker = selectors.settingsNav?.[0];
-    const settingsScope = settingsMarker ? `html:has(${settingsMarker})` : null;
-    rules.push(`${join("leftPanel")} {
+    const headerScrim = Math.min(0.88, Math.max(0.68, panelAlpha + 0.38));
+    const footerScrim = Math.min(0.82, Math.max(0.55, panelAlpha + 0.3));
+    const fadeColor = (alpha) => `rgba(8, 13, 24, ${Number(alpha.toFixed(4))})`;
+    rules.push(`[data-codex-starry-main] {
+  background-color: rgba(8, 13, 24, ${panelAlpha}) !important;
+  background-image: none !important;
+}
+[data-codex-starry-main]::before,
+[data-codex-starry-main]::after {
+  background: transparent !important;
+  background-image: none !important;
+}
+[data-codex-starry-sidebar],
+[data-codex-starry-sidebar]::before,
+[data-codex-starry-sidebar]::after,
+[data-codex-starry-panel],
+[data-codex-starry-panel]::before,
+[data-codex-starry-panel]::after {
   background-color: rgba(17, 24, 39, ${panelAlpha}) !important;
-}`);
-    if (settingsScope) {
-      rules.push(`${scopedJoin("leftPanel", settingsScope)} {
-  background-color: var(--color-surface, #1e1e2e) !important;
-}`);
-    }
-    rules.push(`${join("rightPanel")} {
+  background-image: none !important;
+}
+[data-codex-starry-sidebar],
+[data-codex-starry-panel] {
   --app-shell-panel-background: rgba(17, 24, 39, ${panelAlpha}) !important;
 }`);
-    rules.push(`${join("newTabRoot")} {
-  background-color: transparent !important;
+    rules.push(`.codex-starry-fade {
+  position: absolute;
+  left: 0;
+  right: 0;
+  z-index: 10;
+  pointer-events: none;
+}
+.codex-starry-fade-top {
+  top: 0;
+  height: clamp(64px, 10vh, 88px);
+  background: linear-gradient(to bottom, ${fadeColor(headerScrim)}, ${fadeColor(headerScrim * 0.95)} 38%, ${fadeColor(headerScrim * 0.75)} 52%, ${fadeColor(headerScrim * 0.22)} 75%, ${fadeColor(headerScrim * 0.04)} 90%, transparent) !important;
+}
+.codex-starry-fade-bottom {
+  bottom: 0;
+  height: clamp(88px, 16vh, 132px);
+  background: linear-gradient(to bottom, transparent, ${fadeColor(footerScrim * 0.3)} 30%, ${fadeColor(footerScrim * 0.65)} 70%, ${fadeColor(footerScrim)} 100%) !important;
 }`);
-    rules.push(`${join("terminalPanel")} {
-  background-color: transparent !important;
-}`);
-    rules.push(`${join("fileTree")} {
-  background-color: transparent !important;
-}`);
-    rules.push(`${join("sidebarFlyout")} {
-  background-color: rgba(17, 24, 39, ${panelAlpha}) !important;
-}`);
-    rules.push(`${join("surfaceBacking")} {
-  background-color: transparent !important;
-}`);
-    rules.push(`${join("mainSurface")} {
-  background-color: rgba(8, 13, 24, ${panelAlpha}) !important;
-}`);
-    rules.push(`${join("surfaceLayer")} {
-  background-color: transparent !important;
-}`);
-    rules.push(`${join("pageSurface")} {
-  background-color: transparent !important;
-}`);
-    if (settingsScope) {
-      rules.push(`${settingsScope} ${join("pageSurface")} {
-  background-color: var(--color-surface, #1e1e2e) !important;
-}`);
-    }
   }
   rules.push(`${"#codex-starry-bg"} .starry-poster {
   position: absolute;
@@ -334,23 +323,12 @@ function buildNodeCss() {
   ].join(";") + ";";
 }
 
-function buildRuntime({ css, nodeCss, selectors, panelAlpha, motion, videoUrl, posterUrl, idlePauseMs }) {
-  const panelGroups = [
-    { color: `rgba(8, 13, 24, ${panelAlpha})`, selectors: selectors.mainSurface },
-    { color: "transparent", selectors: selectors.surfaceLayer },
-  ];
-  if (Array.isArray(selectors.newTabRoot)) {
-    panelGroups.push({ color: "transparent", selectors: selectors.newTabRoot });
-  }
-  if (Array.isArray(selectors.terminalPanel)) {
-    panelGroups.push({ color: "transparent", selectors: selectors.terminalPanel });
-  }
+function buildRuntime({ css, nodeCss, semantics, panelAlpha, motion, videoUrl, posterUrl, idlePauseMs }) {
   const payload = JSON.stringify({
     css,
     nodeCss,
-    selectors,
+    semantics,
     panelAlpha,
-    panelGroups,
     motion,
     videoUrl,
     posterUrl,
@@ -362,63 +340,203 @@ function buildRuntime({ css, nodeCss, selectors, panelAlpha, motion, videoUrl, p
   const STYLE_ID = ${JSON.stringify(STYLE_ID)};
   const applyPanels = () => {
     try {
-      if (!(CONFIG.panelAlpha > 0 && CONFIG.panelAlpha < 1)) return;
-      for (const surface of document.querySelectorAll(CONFIG.selectors.pageSurface.join(", "))) {
-        if (surface.style.getPropertyValue("background-color")) {
-          surface.style.removeProperty("background-color");
-        }
-      }
-      const main = document.querySelector("[data-app-shell-main-surface]");
-      let ancestor = main ? main.parentElement : null;
-      while (ancestor && ancestor !== document.documentElement) {
-        if (!ancestor.hasAttribute("data-app-shell-page-surface")) {
-          const background = getComputedStyle(ancestor).backgroundColor;
-          if (background && background !== "rgba(0, 0, 0, 0)" && background !== "transparent") {
-            ancestor.style.setProperty("background-color", "transparent", "important");
+      const SURFACE = "data-codex-starry-surface";
+      const MAIN = "data-codex-starry-main";
+      const SIDEBAR = "data-codex-starry-sidebar";
+      const PANEL = "data-codex-starry-panel";
+      const POSITION = "data-codex-starry-position";
+      const MARKERS = [SURFACE, MAIN, SIDEBAR, PANEL];
+      const clearMarkers = () => {
+        for (const marker of MARKERS) {
+          for (const element of document.querySelectorAll("[" + marker + "]")) {
+            element.removeAttribute(marker);
           }
         }
-        ancestor = ancestor.parentElement;
-      }
-      const isOpaqueColor = (value) => {
-        if (!value || value === "transparent") return false;
-        if (value.indexOf("rgb(") === 0) return true;
-        if (value.indexOf("rgba(") === 0) {
-          const parts = value.slice(5, -1).split(",");
-          const alpha = Number(parts[3]);
-          return Number.isFinite(alpha) ? alpha > 0.85 : true;
+      };
+      const clearOwnedFades = () => {
+        for (const element of document.querySelectorAll(".codex-starry-fade")) {
+          element.remove();
+        }
+      };
+      const clearPositions = () => {
+        for (const element of document.querySelectorAll("[" + POSITION + "]")) {
+          const previous = element.getAttribute(POSITION);
+          if (previous) element.style.setProperty("position", previous);
+          else element.style.removeProperty("position");
+          element.removeAttribute(POSITION);
+        }
+      };
+      const isVisible = (rect) => rect.width > 0 && rect.height > 0;
+      const querySemantic = (key) => {
+        const result = new Set();
+        for (const selector of CONFIG.semantics[key] || []) {
+          try {
+            for (const element of document.querySelectorAll(selector)) result.add(element);
+          } catch (error) {}
+        }
+        return [...result];
+      };
+      const isSettings = () => {
+        for (const selector of CONFIG.semantics.settingsHints || []) {
+          try {
+            for (const element of document.querySelectorAll(selector)) {
+              if (isVisible(element.getBoundingClientRect())) return true;
+            }
+          } catch (error) {}
         }
         return false;
       };
-      for (const viewport of document.querySelectorAll("[data-app-shell-pane-content-viewport=true]")) {
-        let node = viewport;
-        while (node && node !== document.body) {
-          if (isOpaqueColor(getComputedStyle(node).backgroundColor)) {
-            node.style.setProperty("background-color", "transparent", "important");
-            break;
-          }
-          node = node.parentElement;
+      if (!(CONFIG.panelAlpha > 0 && CONFIG.panelAlpha < 1) || isSettings()) {
+        clearMarkers();
+        clearOwnedFades();
+        clearPositions();
+        return;
+      }
+      const backgroundPainted = (style) => {
+        if (!style) return false;
+        const color = style.backgroundColor;
+        const image = style.backgroundImage;
+        return Boolean(
+          (color && color !== "transparent" && color !== "rgba(0, 0, 0, 0)")
+          || (image && image !== "none" && image.indexOf("url(") === -1)
+        );
+      };
+      const pseudoPainted = (element, pseudo) => {
+        const style = getComputedStyle(element, pseudo);
+        return style.content !== "none" && backgroundPainted(style);
+      };
+      const isOwned = (element) => {
+        if (!element || !element.closest) return false;
+        return Boolean(element.closest("#" + BG_ID)) || element.classList.contains("codex-starry-fade");
+      };
+      const markPaintedSurface = (element) => {
+        if (!element || element === document.body || element === document.documentElement || isOwned(element)) return;
+        if (
+          backgroundPainted(getComputedStyle(element))
+          || pseudoPainted(element, "::before")
+          || pseudoPainted(element, "::after")
+        ) {
+          element.setAttribute(SURFACE, "");
+        }
+      };
+      const markAncestors = (element) => {
+        let ancestor = element.parentElement;
+        while (ancestor && ancestor !== document.body && ancestor !== document.documentElement) {
+          if (!isOwned(ancestor)) ancestor.setAttribute(SURFACE, "");
+          ancestor = ancestor.parentElement;
+        }
+      };
+      const overlapRatio = (left, right) => {
+        const width = Math.max(0, Math.min(left.right, right.right) - Math.max(left.left, right.left));
+        const height = Math.max(0, Math.min(left.bottom, right.bottom) - Math.max(left.top, right.top));
+        const intersection = width * height;
+        const smaller = Math.min(left.width * left.height, right.width * right.height);
+        return smaller > 0 ? intersection / smaller : 0;
+      };
+      clearMarkers();
+      clearPositions();
+      const minimumWidth = Math.max(280, innerWidth * 0.2);
+      const minimumHeight = Math.max(220, innerHeight * 0.35);
+      const overlayWidth = Math.max(280, innerWidth * 0.25);
+      const mainSurfaces = querySemantic("main").filter((element) => {
+        if (isOwned(element)) return false;
+        const rect = element.getBoundingClientRect();
+        return rect.width >= minimumWidth && rect.height >= minimumHeight;
+      });
+      const sidebarSurfaces = querySemantic("sidebar").filter((element) => {
+        if (isOwned(element)) return false;
+        const rect = element.getBoundingClientRect();
+        return rect.width >= 140 && rect.height >= Math.max(180, innerHeight * 0.4);
+      });
+      const semanticSet = new Set([...mainSurfaces, ...sidebarSurfaces]);
+      for (const surface of semanticSet) markAncestors(surface);
+      for (const child of document.body.children) {
+        if (isOwned(child)) continue;
+        const rect = child.getBoundingClientRect();
+        if (rect.width >= innerWidth * 0.5 && rect.height >= innerHeight * 0.5) {
+          markPaintedSurface(child);
         }
       }
-      for (const group of CONFIG.panelGroups) {
-        for (const selector of group.selectors) {
-          let nodes;
-          try { nodes = document.querySelectorAll(selector); } catch (error) { continue; }
-          for (const element of nodes) {
-            const rect = element.getBoundingClientRect();
-            if (rect.width < 320 || rect.height < 240) continue;
-            if (element.style.getPropertyValue("background-color") !== group.color) {
-              element.style.setProperty("background-color", group.color, "important");
+      for (const surface of semanticSet) {
+        const surfaceRect = surface.getBoundingClientRect();
+        let branch = surface.parentElement;
+        let depth = 0;
+        while (branch && branch !== document.body && depth < 5) {
+          const container = branch.parentElement;
+          if (!container) break;
+          for (const sibling of container.children) {
+            if (sibling === branch || semanticSet.has(sibling) || isOwned(sibling)) continue;
+            const rect = sibling.getBoundingClientRect();
+            if (rect.width < overlayWidth || rect.height < 56) continue;
+            if (overlapRatio(rect, surfaceRect) < 0.45) continue;
+            const style = getComputedStyle(sibling);
+            if (
+              style.pointerEvents === "none"
+              || sibling.getAttribute("aria-hidden") === "true"
+              || style.position === "absolute"
+              || style.position === "fixed"
+            ) {
+              markPaintedSurface(sibling);
             }
           }
+          branch = container;
+          depth += 1;
         }
       }
-      for (const panel of document.querySelectorAll('aside[data-app-shell-focus-area="right-panel"]')) {
-        panel.style.setProperty(
-          "--app-shell-panel-background",
-          "rgba(17, 24, 39, " + CONFIG.panelAlpha + ")",
-          "important",
-        );
+      for (const mainSurface of mainSurfaces) {
+        for (const element of mainSurface.querySelectorAll("div, footer, header, section")) {
+          if (semanticSet.has(element) || isOwned(element)) continue;
+          const rect = element.getBoundingClientRect();
+          if (rect.width < overlayWidth || rect.height < 56) continue;
+          const style = getComputedStyle(element);
+          if (
+            style.position === "absolute"
+            || style.position === "fixed"
+            || style.pointerEvents === "none"
+            || element.getAttribute("aria-hidden") === "true"
+          ) {
+            markPaintedSurface(element);
+          }
+        }
       }
+      for (const mainSurface of mainSurfaces) {
+        mainSurface.setAttribute(MAIN, "");
+        const mainRect = mainSurface.getBoundingClientRect();
+        const panelMinimumHeight = Math.max(280, mainRect.height * 0.5);
+        for (const element of mainSurface.querySelectorAll("div, aside, section")) {
+          if (semanticSet.has(element) || isOwned(element)) continue;
+          const rect = element.getBoundingClientRect();
+          if (rect.width < Math.max(220, innerWidth * 0.14) || rect.height < panelMinimumHeight) continue;
+          const style = getComputedStyle(element);
+          if (style.position === "static") continue;
+          if (backgroundPainted(style)) element.setAttribute(PANEL, "");
+        }
+      }
+      for (const sidebar of sidebarSurfaces) sidebar.setAttribute(SIDEBAR, "");
+      const existingFades = new Set(document.querySelectorAll(".codex-starry-fade"));
+      for (const mainSurface of mainSurfaces) {
+        if (getComputedStyle(mainSurface).position === "static") {
+          mainSurface.setAttribute(POSITION, mainSurface.style.getPropertyValue("position"));
+          mainSurface.style.setProperty("position", "relative");
+        }
+        for (const kind of ["top", "bottom"]) {
+          const className = "codex-starry-fade-" + kind;
+          let fade = null;
+          for (const child of mainSurface.children) {
+            if (child.classList && child.classList.contains(className)) {
+              fade = child;
+              break;
+            }
+          }
+          if (!fade) {
+            fade = document.createElement("div");
+            fade.className = "codex-starry-fade " + className;
+            mainSurface.appendChild(fade);
+          }
+          existingFades.delete(fade);
+        }
+      }
+      for (const staleFade of existingFades) staleFade.remove();
     } catch (error) {
       /* panel styling is best effort */
     }
@@ -636,47 +754,85 @@ function buildRuntime({ css, nodeCss, selectors, panelAlpha, motion, videoUrl, p
       schedulePanels();
     }
   });
-    observer.observe(document.documentElement, { childList: true, subtree: true });
+  observer.observe(document.documentElement, { childList: true, subtree: true });
   window.__codexStarryObserver = observer;
   return true;
 })();`;
 }
 
-function buildProbeExpression(selectors) {
-  const payload = JSON.stringify(selectors);
+function buildProbeExpression(semantics) {
+  const payload = JSON.stringify(semantics);
   return `(async () => {
-  const S = ${payload};
+  const SEMANTICS = ${payload};
   const node = document.getElementById(${JSON.stringify(BG_ID)});
   const style = node ? getComputedStyle(node) : null;
   const poster = node ? node.querySelector(".starry-poster") : null;
   const video = node ? node.querySelector("video.starry-video") : null;
   const rect = node ? node.getBoundingClientRect() : null;
-  const matched = {};
-  for (const [key, list] of Object.entries(S)) {
-    if (!Array.isArray(list)) continue;
-    matched[key] = list.map((selector) => {
-      try {
-        const nodes = [...document.querySelectorAll(selector)];
-        if (nodes.length === 0) return { selector, found: false, count: 0 };
-        const visible = nodes
-          .map((element) => {
-            const rect = element.getBoundingClientRect();
-            return { element, area: rect.width * rect.height, rect };
-          })
-          .sort((left, right) => right.area - left.area)[0];
-        return {
-          selector,
-          found: true,
-          count: nodes.length,
-          maybeHidden: visible.area < 320 * 240,
-          background: getComputedStyle(visible.element).backgroundColor,
-          rect: [Math.round(visible.rect.width), Math.round(visible.rect.height)],
-        };
-      } catch (error) {
-        return { selector, found: false, error: String(error) };
+  const inspectSelector = (selector) => {
+    try {
+      const nodes = [...document.querySelectorAll(selector)];
+      if (nodes.length === 0) return { selector, found: false, count: 0, visible: 0 };
+      const visible = nodes
+        .map((element) => {
+          const bounds = element.getBoundingClientRect();
+          return { element, area: bounds.width * bounds.height, bounds };
+        })
+        .filter((item) => item.bounds.width > 0 && item.bounds.height > 0)
+        .sort((left, right) => right.area - left.area);
+      if (visible.length === 0) {
+        return { selector, found: true, count: nodes.length, visible: 0 };
       }
-    });
+      const largest = visible[0];
+      const computed = getComputedStyle(largest.element);
+      return {
+        selector,
+        found: true,
+        count: nodes.length,
+        visible: visible.length,
+        rect: [Math.round(largest.bounds.width), Math.round(largest.bounds.height)],
+        background: computed.backgroundColor,
+        backgroundImage: computed.backgroundImage.slice(0, 64),
+        position: computed.position,
+        pointerEvents: computed.pointerEvents,
+      };
+    } catch (error) {
+      return { selector, found: false, error: String(error) };
+    }
+  };
+  const semantic = {};
+  for (const [key, list] of Object.entries(SEMANTICS)) {
+    if (!Array.isArray(list)) continue;
+    semantic[key] = list.map(inspectSelector);
   }
+  const markerSummary = (attribute) => {
+    const nodes = [...document.querySelectorAll("[" + attribute + "]")];
+    return {
+      count: nodes.length,
+      visible: nodes.filter((element) => {
+        const bounds = element.getBoundingClientRect();
+        return bounds.width > 0 && bounds.height > 0;
+      }).length,
+    };
+  };
+  const fades = [...document.querySelectorAll(".codex-starry-fade")].map((element) => {
+    const bounds = element.getBoundingClientRect();
+    return {
+      className: element.className,
+      rect: [Math.round(bounds.width), Math.round(bounds.height)],
+      background: getComputedStyle(element).backgroundImage.slice(0, 64),
+    };
+  });
+  const settingsPage = (SEMANTICS.settingsHints || []).some((selector) => {
+    try {
+      return [...document.querySelectorAll(selector)].some((element) => {
+        const bounds = element.getBoundingClientRect();
+        return bounds.width > 0 && bounds.height > 0;
+      });
+    } catch (error) {
+      return false;
+    }
+  });
   let battery = null;
   try {
     if (navigator.getBattery) {
@@ -712,7 +868,15 @@ function buildProbeExpression(selectors) {
     covers: rect ? rect.width >= innerWidth - 1 && rect.height >= innerHeight - 1 : false,
     bodyBackground: getComputedStyle(document.body).backgroundColor,
     htmlBackground: getComputedStyle(document.documentElement).backgroundColor,
-    matched,
+    settingsPage,
+    semantic,
+    markers: {
+      surface: markerSummary("data-codex-starry-surface"),
+      main: markerSummary("data-codex-starry-main"),
+      sidebar: markerSummary("data-codex-starry-sidebar"),
+      panel: markerSummary("data-codex-starry-panel"),
+      fades,
+    },
   };
 })()`;
 }
@@ -1153,6 +1317,25 @@ function buildRestoreExpression() {
         node.remove();
       }
       document.getElementById(${JSON.stringify(STYLE_ID)})?.remove();
+      for (const element of document.querySelectorAll("[data-codex-starry-position]")) {
+        const previous = element.getAttribute("data-codex-starry-position");
+        if (previous) element.style.setProperty("position", previous);
+        else element.style.removeProperty("position");
+        element.removeAttribute("data-codex-starry-position");
+      }
+      for (const attribute of [
+        "data-codex-starry-surface",
+        "data-codex-starry-main",
+        "data-codex-starry-sidebar",
+        "data-codex-starry-panel",
+      ]) {
+        for (const element of document.querySelectorAll("[" + attribute + "]")) {
+          element.removeAttribute(attribute);
+        }
+      }
+      for (const element of document.querySelectorAll(".codex-starry-fade")) {
+        element.remove();
+      }
       if (window.__codexStarryObserver) {
         window.__codexStarryObserver.disconnect();
         delete window.__codexStarryObserver;
@@ -1163,13 +1346,15 @@ function buildRestoreExpression() {
       }
       delete window.__codexStarryInstall;
       delete window.__codexStarryMotionBound;
+      delete window.__codexStarryApplyMode;
+      delete window.__codexStarryConfig;
       return true;
     })()`;
 }
 
-async function buildPayload({ themeDir, motion, panelAlpha, bgBrightness, idlePauseMs, videoPath = null }, selectors) {
+async function buildPayload({ themeDir, motion, panelAlpha, bgBrightness, idlePauseMs, videoPath = null }, semantics) {
   const theme = await loadTheme(themeDir);
-  const css = buildCss(selectors, panelAlpha, bgBrightness);
+  const css = buildCss(panelAlpha, bgBrightness);
   const nodeCss = buildNodeCss();
   let videoUrl = null;
   let video = null;
@@ -1190,7 +1375,7 @@ async function buildPayload({ themeDir, motion, panelAlpha, bgBrightness, idlePa
   const runtime = buildRuntime({
     css,
     nodeCss,
-    selectors,
+    semantics,
     panelAlpha,
     motion,
     videoUrl,
@@ -1213,7 +1398,7 @@ async function themeExists(themeId) {
   }
 }
 
-async function runWatch(options, initialPayload, selectors) {
+async function runWatch(options, initialPayload, semantics) {
   let delay = 1000;
   let stopping = false;
   let activeSession = null;
@@ -1261,7 +1446,7 @@ async function runWatch(options, initialPayload, selectors) {
         panelAlpha,
         bgBrightness,
         idlePauseMs: options.idlePauseMs,
-      }, selectors);
+      }, semantics);
       selection = { theme: themeId, motion, panelAlpha, bgBrightness };
       currentPayload = payload;
       enabled = true;
@@ -1392,14 +1577,14 @@ async function runWatch(options, initialPayload, selectors) {
 
 async function main() {
   const options = parseArgs(process.argv.slice(2));
-  const selectors = await loadSelectors();
+  const semantics = await loadSemantics();
 
   if (options.mode === "probe") {
     const target = await findTarget(options.port);
     if (!target) throw new Error(`No Codex app:// page found on port ${options.port}`);
     const session = await connectToTarget(target);
     try {
-      console.log(JSON.stringify(await probe(session, buildProbeExpression(selectors)), null, 2));
+      console.log(JSON.stringify(await probe(session, buildProbeExpression(semantics)), null, 2));
     } finally {
       session.close();
     }
@@ -1418,7 +1603,7 @@ async function main() {
     bgBrightness: options.bgBrightness,
     idlePauseMs: options.mode === "bench" ? 3600000 : options.idlePauseMs,
     videoPath: options.videoPath,
-  }, selectors);
+  }, semantics);
   const theme = payload.theme;
   const runtime = payload.runtime;
   const videoUrl = payload.videoUrl;
@@ -1426,10 +1611,10 @@ async function main() {
   const themeType = theme.project?.type ?? "static";
   log(`theme: ${themeName} (${themeType})`);
   log(`background: ${theme.imagePath} (${(theme.bytes / 1024).toFixed(0)} KiB)`);
-  const probeExpression = buildProbeExpression(selectors);
+  const probeExpression = buildProbeExpression(semantics);
 
   if (options.mode === "watch") {
-    await runWatch(options, payload, selectors);
+    await runWatch(options, payload, semantics);
     return;
   }
 

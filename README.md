@@ -157,7 +157,7 @@ node injector.mjs --verify --shot /tmp/codex-starry.png
 ./bench/bench.command 40               # 旧的电池放电测试，约 4 分钟
 ```
 
-`--probe` 不修改界面，Codex 升级后先用它确认选择器是否还命中。
+`--probe` 不修改界面，Codex 升级后先用它确认语义锚点、透明标记和渐隐层是否正常。
 
 ## 文件
 
@@ -171,7 +171,7 @@ node injector.mjs --verify --shot /tmp/codex-starry.png
 - `panel/`：图形面板前端与 WKWebView 原生壳（`panel/native/main.swift`）
 - `Codex Skin.app`：图形面板 App，`panel/build-app.sh` 可重新构建
 - `skills/codex-skin-theme/`：从 Wallpaper Engine 素材制作无缝循环主题的工作流
-- `selectors.json`：易变的 DOM 锚点，升级后优先改这里
+- `semantics.json`：极薄的语义契约，只保留主区域、侧栏和设置页入口，不写组件类名
 - `themes/`：全部主题包（`minecraft` / `blackhole5` / `blossom` / `forest` / `hornet` / `blackhole-static`）
 - `assets/`：旧版演示素材，不参与主题加载
 - `config.json`：面板保存的当前主题、动态模式、面板不透明度
@@ -181,14 +181,20 @@ node injector.mjs --verify --shot /tmp/codex-starry.png
 
 ## 原理
 
+整体路线是 **通用透明引擎 + 极薄注入层**，而不是维护一长串会随 Codex 改版失效的组件选择器。
+
 带 `--remote-debugging-port=9341` 启动官方 Codex，通过 loopback CDP：
 
-1. `Page.addScriptToEvaluateOnNewDocument` 注册首帧注入脚本
+1. `Page.addScriptToEvaluateOnNewDocument` 注册极薄的启动脚本，只负责背景层、样式和透明引擎
 2. 在 `body` 末尾插入一个 `z-index:-1`、`pointer-events:none` 的固定背景层
-3. 把 Codex 的 `.macos-window-backdrop` 及 `main` 的所有祖先设为透明，让背景层透出来
-4. 面板默认保持 0.3 不透明度，可用 `--panel-alpha` 调整
-5. 设置页不套皮肤：检测到设置页时，顶部条、左栏和背景层恢复原始不透明底色；回到主页/聊天页自动恢复透明
+3. 透明引擎只读取 `semantics.json` 中少量语义入口：用 `main` / `[role="main"]` 找主区域，用 `aside` / `[role="complementary"]` 找侧栏，用设置页提示临时退回原生外观
+4. 其余透明化不依赖 Codex 内部类名：引擎按实际绘制类型和几何关系，自动识别大面积背景、渐变、伪元素底衬、绝对定位遮罩及侧栏面板，再通过内部标记统一处理其背景与 `background-image`
+5. 上下渐隐由皮肤自己的覆盖层负责，不依赖 Codex 的原生渐隐节点；移除皮肤或检测到设置页时，会恢复被修改的标记、位置样式和渐隐层
+6. 面板默认保持 0.3 不透明度，可用 `--panel-alpha` 调整；背景亮度由 `--bg-brightness` 或面板滑杆调整
+7. 设置页不套皮肤：检测到设置页时暂时撤掉透明标记；回到主页/聊天页自动恢复
 
 注入器在 `--watch` 时还会在 `127.0.0.1:9342` 起一个很小的控制服务，面板切换主题时重新构建注入脚本并通过现有 CDP 会话 `Runtime.evaluate` 热更新，同时替换 `Page.addScriptToEvaluateOnNewDocument` 的注册项，所以刷新页面也不会回到旧主题。
+
+这不能永久免疫所有 Codex 更新，但把适配面压缩到了语义契约：组件类名、底衬节点和渐隐节点改名不会影响运行；只有主区域/侧栏不再使用通用语义结构时，才需要优先检查并调整 `semantics.json`。
 
 CDP 只绑定 `127.0.0.1`，但该端口没有鉴权；Codex 运行期间本机其他进程理论上可以连接，这是本方案的取舍。
