@@ -346,6 +346,10 @@ function buildRuntime({ css, nodeCss, semantics, panelAlpha, motion, videoUrl, p
       const PANEL = "data-codex-starry-panel";
       const POSITION = "data-codex-starry-position";
       const MARKERS = [SURFACE, MAIN, SIDEBAR, PANEL];
+      const desiredSurface = new Set();
+      const desiredMain = new Set();
+      const desiredSidebar = new Set();
+      const desiredPanel = new Set();
       const clearMarkers = () => {
         for (const marker of MARKERS) {
           for (const element of document.querySelectorAll("[" + marker + "]")) {
@@ -412,17 +416,18 @@ function buildRuntime({ css, nodeCss, semantics, panelAlpha, motion, videoUrl, p
       const markPaintedSurface = (element) => {
         if (!element || element === document.body || element === document.documentElement || isOwned(element)) return;
         if (
-          backgroundPainted(getComputedStyle(element))
+          element.hasAttribute(SURFACE)
+          || backgroundPainted(getComputedStyle(element))
           || pseudoPainted(element, "::before")
           || pseudoPainted(element, "::after")
         ) {
-          element.setAttribute(SURFACE, "");
+          desiredSurface.add(element);
         }
       };
       const markAncestors = (element) => {
         let ancestor = element.parentElement;
         while (ancestor && ancestor !== document.body && ancestor !== document.documentElement) {
-          if (!isOwned(ancestor)) ancestor.setAttribute(SURFACE, "");
+          if (!isOwned(ancestor)) desiredSurface.add(ancestor);
           ancestor = ancestor.parentElement;
         }
       };
@@ -433,8 +438,6 @@ function buildRuntime({ css, nodeCss, semantics, panelAlpha, motion, videoUrl, p
         const smaller = Math.min(left.width * left.height, right.width * right.height);
         return smaller > 0 ? intersection / smaller : 0;
       };
-      clearMarkers();
-      clearPositions();
       const minimumWidth = Math.max(280, innerWidth * 0.2);
       const minimumHeight = Math.max(220, innerHeight * 0.35);
       const overlayWidth = Math.max(280, innerWidth * 0.25);
@@ -500,7 +503,7 @@ function buildRuntime({ css, nodeCss, semantics, panelAlpha, motion, videoUrl, p
         }
       }
       for (const mainSurface of mainSurfaces) {
-        mainSurface.setAttribute(MAIN, "");
+        desiredMain.add(mainSurface);
         const mainRect = mainSurface.getBoundingClientRect();
         const panelMinimumHeight = Math.max(280, mainRect.height * 0.5);
         for (const element of mainSurface.querySelectorAll("div, aside, section")) {
@@ -509,13 +512,20 @@ function buildRuntime({ css, nodeCss, semantics, panelAlpha, motion, videoUrl, p
           if (rect.width < Math.max(220, innerWidth * 0.14) || rect.height < panelMinimumHeight) continue;
           const style = getComputedStyle(element);
           if (style.position === "static") continue;
-          if (backgroundPainted(style)) element.setAttribute(PANEL, "");
+          if (backgroundPainted(style)) desiredPanel.add(element);
         }
       }
-      for (const sidebar of sidebarSurfaces) sidebar.setAttribute(SIDEBAR, "");
+      for (const sidebar of sidebarSurfaces) desiredSidebar.add(sidebar);
+      for (const element of document.querySelectorAll("[" + POSITION + "]")) {
+        if (desiredMain.has(element)) continue;
+        const previous = element.getAttribute(POSITION);
+        if (previous) element.style.setProperty("position", previous);
+        else element.style.removeProperty("position");
+        element.removeAttribute(POSITION);
+      }
       const existingFades = new Set(document.querySelectorAll(".codex-starry-fade"));
       for (const mainSurface of mainSurfaces) {
-        if (getComputedStyle(mainSurface).position === "static") {
+        if (!mainSurface.hasAttribute(POSITION) && getComputedStyle(mainSurface).position === "static") {
           mainSurface.setAttribute(POSITION, mainSurface.style.getPropertyValue("position"));
           mainSurface.style.setProperty("position", "relative");
         }
@@ -537,6 +547,18 @@ function buildRuntime({ css, nodeCss, semantics, panelAlpha, motion, videoUrl, p
         }
       }
       for (const staleFade of existingFades) staleFade.remove();
+      const syncMarker = (attribute, desired) => {
+        for (const element of document.querySelectorAll("[" + attribute + "]")) {
+          if (!desired.has(element)) element.removeAttribute(attribute);
+        }
+        for (const element of desired) {
+          if (!element.hasAttribute(attribute)) element.setAttribute(attribute, "");
+        }
+      };
+      syncMarker(SURFACE, desiredSurface);
+      syncMarker(MAIN, desiredMain);
+      syncMarker(SIDEBAR, desiredSidebar);
+      syncMarker(PANEL, desiredPanel);
     } catch (error) {
       /* panel styling is best effort */
     }
@@ -598,6 +620,18 @@ function buildRuntime({ css, nodeCss, semantics, panelAlpha, motion, videoUrl, p
     posterNode.style.opacity = "1";
   };
   window.__codexStarryApplyMode = applyMode;
+  const setAppearance = (css, panelAlpha) => {
+    if (typeof css === "string") CONFIG.css = css;
+    if (Number.isFinite(panelAlpha)) CONFIG.panelAlpha = panelAlpha;
+    const style = document.getElementById(STYLE_ID);
+    if (style && style.textContent !== CONFIG.css) style.textContent = CONFIG.css;
+    if (document.body) {
+      applyPanels();
+      window.__codexStarryApplyMode?.();
+    }
+    return true;
+  };
+  window.__codexStarrySetAppearance = setAppearance;
   const readBattery = async (bind) => {
     try {
       if (!navigator.getBattery) return;
@@ -739,19 +773,43 @@ function buildRuntime({ css, nodeCss, semantics, panelAlpha, motion, videoUrl, p
   if (window.__codexStarryObserver) {
     window.__codexStarryObserver.disconnect();
   }
-  let panelTimer = null;
-  const schedulePanels = () => {
-    if (panelTimer) return;
-    panelTimer = setTimeout(() => {
-      panelTimer = null;
-      applyPanels();
-    }, 600);
+  const isOwnedNode = (node) => Boolean(
+    node
+    && node.closest
+    && (node.closest("#" + BG_ID) || node.classList.contains("codex-starry-fade"))
+  );
+  const matchesSemanticNode = (node) => {
+    if (!node || node.nodeType !== 1) return false;
+    const selectors = [
+      ...(CONFIG.semantics.main || []),
+      ...(CONFIG.semantics.sidebar || []),
+      ...(CONFIG.semantics.settingsHints || []),
+    ];
+    for (const selector of selectors) {
+      try {
+        if (node.matches(selector) || node.querySelector(selector)) return true;
+      } catch (error) {}
+    }
+    return false;
   };
-  const observer = new MutationObserver(() => {
+  const shouldRefreshPanels = (mutations) => {
+    for (const mutation of mutations) {
+      if (mutation.target === document.body || mutation.target === document.documentElement) return true;
+      for (const node of [...mutation.addedNodes, ...mutation.removedNodes]) {
+        if (node.nodeType !== 1) continue;
+        if (isOwnedNode(node)) continue;
+        if (matchesSemanticNode(node)) return true;
+        const parent = node.parentElement;
+        if (parent && parent.matches("main, [role='main'], aside, [role='complementary']")) return true;
+      }
+    }
+    return false;
+  };
+  const observer = new MutationObserver((mutations) => {
     if (!document.getElementById(BG_ID) || !document.getElementById(STYLE_ID)) {
       window.__codexStarryInstall?.();
-    } else {
-      schedulePanels();
+    } else if (shouldRefreshPanels(mutations)) {
+      applyPanels();
     }
   });
   observer.observe(document.documentElement, { childList: true, subtree: true });
@@ -1347,6 +1405,7 @@ function buildRestoreExpression() {
       delete window.__codexStarryInstall;
       delete window.__codexStarryMotionBound;
       delete window.__codexStarryApplyMode;
+      delete window.__codexStarrySetAppearance;
       delete window.__codexStarryConfig;
       return true;
     })()`;
@@ -1382,7 +1441,16 @@ async function buildPayload({ themeDir, motion, panelAlpha, bgBrightness, idlePa
     posterUrl: theme.dataUrl,
     idlePauseMs,
   });
-  return { theme, runtime, videoUrl, video };
+  return { theme, runtime, videoUrl, video, panelAlpha, bgBrightness };
+}
+
+function buildAppearanceExpression(panelAlpha, bgBrightness) {
+  const css = buildCss(panelAlpha, bgBrightness);
+  return `(() => {
+    const apply = window.__codexStarrySetAppearance;
+    if (typeof apply !== "function") return false;
+    return apply(${JSON.stringify(css)}, ${Number(panelAlpha)});
+  })()`;
 }
 
 async function saveConfig(selection) {
@@ -1403,6 +1471,7 @@ async function runWatch(options, initialPayload, semantics) {
   let stopping = false;
   let activeSession = null;
   let scriptId = null;
+  let appearanceScriptId = null;
   let enabled = true;
   let queue = Promise.resolve();
   let currentPayload = initialPayload;
@@ -1425,6 +1494,47 @@ async function runWatch(options, initialPayload, semantics) {
     controlPort: control?.port ?? options.controlPort,
   });
 
+  const replaceDocumentScript = async (session, currentId, source) => {
+    if (currentId) {
+      await session.send("Page.removeScriptToEvaluateOnNewDocument", { identifier: currentId }, 4000)
+        .catch(() => {});
+    }
+    const registered = await session.send("Page.addScriptToEvaluateOnNewDocument", { source });
+    return registered?.identifier ?? null;
+  };
+
+  const clearAppearanceScript = async (session) => {
+    if (!appearanceScriptId) return;
+    await session.send("Page.removeScriptToEvaluateOnNewDocument", {
+      identifier: appearanceScriptId,
+    }, 4000).catch(() => {});
+    appearanceScriptId = null;
+  };
+
+  const applyFullRuntime = async (payload) => {
+    currentPayload = payload;
+    if (!(activeSession && !activeSession.closed)) return;
+    await activeSession.send("Runtime.evaluate", { expression: "1", returnByValue: true }, 1500);
+    scriptId = await replaceDocumentScript(activeSession, scriptId, payload.runtime);
+    await clearAppearanceScript(activeSession);
+    await activeSession.evaluate(payload.runtime);
+  };
+
+  const appearanceIsCurrent = () => (
+    currentPayload.panelAlpha === selection.panelAlpha
+    && currentPayload.bgBrightness === selection.bgBrightness
+  );
+
+  const applyAppearanceOnly = async () => {
+    if (!(activeSession && !activeSession.closed)) return true;
+    const expression = buildAppearanceExpression(selection.panelAlpha, selection.bgBrightness);
+    await activeSession.send("Runtime.evaluate", { expression: "1", returnByValue: true }, 1500);
+    const applied = await activeSession.evaluate(expression);
+    if (!applied) return false;
+    appearanceScriptId = await replaceDocumentScript(activeSession, appearanceScriptId, expression);
+    return true;
+  };
+
   const applySelection = (next = {}) => {
     queue = queue.catch(() => {}).then(async () => {
       const themeId = next.theme ?? selection.theme;
@@ -1439,36 +1549,53 @@ async function runWatch(options, initialPayload, semantics) {
       let bgBrightness = next.bgBrightness ?? selection.bgBrightness;
       if (!Number.isFinite(bgBrightness)) bgBrightness = selection.bgBrightness;
       bgBrightness = Math.min(1, Math.max(0.2, Number(bgBrightness)));
+      const requiresRuntime = themeId !== selection.theme || motion !== selection.motion;
       const themeDir = path.join(HERE, "themes", themeId);
-      const payload = await buildPayload({
-        themeDir,
-        motion,
-        panelAlpha,
-        bgBrightness,
-        idlePauseMs: options.idlePauseMs,
-      }, semantics);
       selection = { theme: themeId, motion, panelAlpha, bgBrightness };
-      currentPayload = payload;
       enabled = true;
       await saveConfig(selection);
-      if (activeSession && !activeSession.closed) {
+      if (requiresRuntime) {
+        const payload = await buildPayload({
+          themeDir,
+          motion,
+          panelAlpha,
+          bgBrightness,
+          idlePauseMs: options.idlePauseMs,
+        }, semantics);
         try {
-          await activeSession.send("Runtime.evaluate", { expression: "1", returnByValue: true }, 1500);
-          if (scriptId) {
-            await activeSession.send("Page.removeScriptToEvaluateOnNewDocument", { identifier: scriptId }, 4000)
-              .catch(() => {});
-          }
-          await activeSession.evaluate(currentPayload.runtime);
-          const registered = await activeSession.send("Page.addScriptToEvaluateOnNewDocument", {
-            source: currentPayload.runtime,
-          });
-          scriptId = registered?.identifier ?? null;
+          await applyFullRuntime(payload);
         } catch (error) {
           log(`apply deferred to reconnect: ${error.message}`);
           activeSession?.close();
         }
+        log(`theme applied: ${themeId} (${motion}, panel ${Math.round(panelAlpha * 100)}%, bg ${Math.round(bgBrightness * 100)}%)`);
+        return selection;
       }
-      log(`theme applied: ${themeId} (${motion}, panel ${Math.round(panelAlpha * 100)}%, bg ${Math.round(bgBrightness * 100)}%)`);
+      let applied = true;
+      try {
+        applied = await applyAppearanceOnly();
+      } catch (error) {
+        log(`appearance deferred to reconnect: ${error.message}`);
+        activeSession?.close();
+        return selection;
+      }
+      if (!applied && activeSession && !activeSession.closed) {
+        try {
+          const payload = await buildPayload({
+            themeDir,
+            motion,
+            panelAlpha,
+            bgBrightness,
+            idlePauseMs: options.idlePauseMs,
+          }, semantics);
+          await applyFullRuntime(payload);
+        } catch (error) {
+          log(`appearance fallback deferred to reconnect: ${error.message}`);
+          activeSession?.close();
+          return selection;
+        }
+      }
+      log(`appearance applied: panel ${Math.round(panelAlpha * 100)}%, bg ${Math.round(bgBrightness * 100)}%`);
       return selection;
     });
     return queue;
@@ -1485,6 +1612,7 @@ async function runWatch(options, initialPayload, semantics) {
               .catch(() => {});
             scriptId = null;
           }
+          await clearAppearanceScript(activeSession);
           await activeSession.evaluate(buildRestoreExpression());
         } catch (error) {
           log(`restore deferred to reconnect: ${error.message}`);
@@ -1537,6 +1665,28 @@ async function runWatch(options, initialPayload, semantics) {
       delay = 1000;
       if (enabled) {
         scriptId = await installPayload(session, currentPayload.runtime);
+        appearanceScriptId = null;
+        if (!appearanceIsCurrent()) {
+          const expression = buildAppearanceExpression(selection.panelAlpha, selection.bgBrightness);
+          const applied = await session.evaluate(expression);
+          if (applied) {
+            const registered = await session.send("Page.addScriptToEvaluateOnNewDocument", {
+              source: expression,
+            });
+            appearanceScriptId = registered?.identifier ?? null;
+          } else {
+            const payload = await buildPayload({
+              themeDir: path.join(HERE, "themes", selection.theme),
+              motion: selection.motion,
+              panelAlpha: selection.panelAlpha,
+              bgBrightness: selection.bgBrightness,
+              idlePauseMs: options.idlePauseMs,
+            }, semantics);
+            currentPayload = payload;
+            scriptId = await replaceDocumentScript(session, scriptId, payload.runtime);
+            await session.evaluate(payload.runtime);
+          }
+        }
       }
       log(`injected into ${target.id}`);
       heartbeat = setInterval(() => {
@@ -1548,7 +1698,16 @@ async function runWatch(options, initialPayload, semantics) {
       }, 20000);
       session.on("Page.loadEventFired", () => {
         if (!enabled || session.closed) return;
-        session.evaluate(currentPayload.runtime).catch((error) => {
+        session.evaluate(`(() => {
+          if (typeof window.__codexStarrySetAppearance !== "function") return false;
+          if (!document.getElementById(${JSON.stringify(BG_ID)})) window.__codexStarryInstall?.();
+          return Boolean(document.getElementById(${JSON.stringify(BG_ID)}));
+        })()`).then(async (ready) => {
+          if (!ready) await session.evaluate(currentPayload.runtime);
+          if (!appearanceIsCurrent()) {
+            await session.evaluate(buildAppearanceExpression(selection.panelAlpha, selection.bgBrightness));
+          }
+        }).catch((error) => {
           if (!session.closed) log(`re-inject failed: ${error.message}`);
         });
       });
@@ -1561,6 +1720,7 @@ async function runWatch(options, initialPayload, semantics) {
       session?.close();
       activeSession = null;
       scriptId = null;
+      appearanceScriptId = null;
     }
     if (stopping) break;
     await sleep(1000);
